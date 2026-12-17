@@ -27,14 +27,30 @@ jobs:
           CURRENT_SHA=$(git rev-parse HEAD)
           echo "current_sha=$CURRENT_SHA" >> $GITHUB_OUTPUT
 
-          LAST_SHA=$(gh release list --repo "$GITHUB_REPOSITORY" --json tagName,body --limit 20 \
-            | jq -r '[.[] | select(.tagName | startswith("nightly-"))] | first | .body' \
-            | grep -oP '(?<=commit )[0-9a-f]+' | head -1 || true)
+          # The release body records the short SHA ("from commit abc1234").
+          # `gh release list --json` has no body field, so read it from the API.
+          LAST_NIGHTLY=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" \
+            --jq '[.[] | select(.tag_name | startswith("nightly-"))] | first // {}' || echo '{}')
+          LAST_SHA=$(echo "$LAST_NIGHTLY" | jq -r '.body // ""' \
+            | grep -oP '(?<=commit )[0-9a-f]{7,40}' | head -1 || true)
+
+          # create-release publishes the release before any build runs, so only
+          # skip when the last nightly actually got every platform's archive.
+          EXPECTED_ASSETS="cdrip-macOS-x86_64.tar.gz cdrip-macOS-ARM64.tar.gz cdrip-Linux-x86_64.tar.gz cdrip-Linux-ARM64.tar.gz cdrip-Windows-x86_64.zip"
+          MISSING=""
+          for ASSET in $EXPECTED_ASSETS; do
+            if ! echo "$LAST_NIGHTLY" | jq -e --arg n "$ASSET" 'any(.assets[]?; .name == $n)' > /dev/null; then
+              MISSING="$MISSING $ASSET"
+            fi
+          done
 
           if [ -z "$LAST_SHA" ]; then
             echo "No previous nightly found, proceeding with build"
             echo "has_changes=true" >> $GITHUB_OUTPUT
-          elif git merge-base --is-ancestor "$LAST_SHA" HEAD && [ "$(git rev-parse "$LAST_SHA" 2>/dev/null || echo '')" = "$LAST_SHA" ] && [ "$LAST_SHA" = "$CURRENT_SHA" ]; then
+          elif [[ "$CURRENT_SHA" == "$LAST_SHA"* ]] && [ -n "$MISSING" ]; then
+            echo "Last nightly ($LAST_SHA) is missing:$MISSING; rebuilding"
+            echo "has_changes=true" >> $GITHUB_OUTPUT
+          elif [[ "$CURRENT_SHA" == "$LAST_SHA"* ]]; then
             echo "No new commits since last nightly ($LAST_SHA), skipping build"
             echo "has_changes=false" >> $GITHUB_OUTPUT
           else
