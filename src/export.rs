@@ -38,25 +38,20 @@ pub fn run(
         input_path.display()
     );
 
-    if !convert_to_flac {
-        for file in &files {
+    if convert_to_flac {
+        check_ffmpeg()?;
+    }
+
+    for file in &files {
+        if convert_to_flac {
+            convert_file(file, output_path)?;
+        } else {
             let output_file =
                 output_path.join(file.file_name().context("Failed to get file name")?);
             std::fs::copy(file, &output_file)
                 .with_context(|| format!("Failed to copy file {}", file.display()))?;
             println!("Copied {} -> {}", file.display(), output_file.display());
-            if delete_originals {
-                remove_file(file)
-                    .with_context(|| format!("Failed to delete audio file {}", file.display()))?;
-                println!("Deleted audio file {}", file.display());
-            }
         }
-        return Ok(());
-    }
-
-    check_ffmpeg()?;
-    for file in &files {
-        convert_file(file, output_path)?;
 
         if delete_originals {
             remove_file(file)
@@ -65,7 +60,10 @@ pub fn run(
         }
     }
 
-    println!("Conversion complete");
+    if convert_to_flac {
+        println!("Conversion complete");
+    }
+
     Ok(())
 }
 
